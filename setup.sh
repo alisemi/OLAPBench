@@ -14,4 +14,4 @@ pip3 install -r requirements.txt --upgrade
 popd
 
 # Keep the virtual environment active
-exec "$SHELL"
+# exec "$SHELL"
