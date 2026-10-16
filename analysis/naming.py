@@ -10,6 +10,8 @@ its "tag" is that file's name without extension (test/umbra/tpchSf1.csv ->
     join_keys_tpchSf1.csv         join_key_catalog.py: key catalog
     partition_plots_tpchSf1.pdf   extract_join_key_values.py --partition-plots
     partition_stats_tpchSf1.csv   extract_join_key_values.py --partition-plots
+    join_indices_tpchSf1/         join_indices.py: matched tuple indices per join
+    join_indices_tpchSf1.csv      join_indices.py: one summary row per join
 
 The TPC-H scale factor is read back from the tag (tpchSf10 -> "10"), so the
 scripts that need a live database can check that they load the scale the
@@ -30,6 +32,8 @@ OUTPUT_FILES = {
     "join_keys": "join_keys_{tag}.csv",
     "partition_plots": "partition_plots_{tag}.pdf",
     "partition_stats": "partition_stats_{tag}.csv",
+    "join_indices": "join_indices_{tag}",  # a directory of <query>_<join>.npz files
+    "join_indices_summary": "join_indices_{tag}.csv",
 }
 
 

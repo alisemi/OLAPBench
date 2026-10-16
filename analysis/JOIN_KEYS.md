@@ -12,7 +12,9 @@ Nothing here modifies the existing benchmark code. Everything lives in this `ana
 | [validate_join_key_catalog.py](validate_join_key_catalog.py) | Runs each catalog query and compares its row count with the count Umbra recorded in the plan | Yes (starts Umbra in Docker) |
 | [extract_join_key_values.py](extract_join_key_values.py) | Runs each catalog query and streams the key values (counted and discarded) | Yes |
 | [extract_join_key_values.py](extract_join_key_values.py) `--partition-plots` | Loads the key values and plots how evenly 8 partition/hash functions split them (one PDF) | Yes |
+| [join_indices.py](join_indices.py) | For every join, which build-side and probe-side tuples end up in the join result (index sets, NumPy) | Yes |
 | [naming.py](naming.py) | The shared file-naming convention (not run directly) | — |
+| [common.py](common.py) | Shared helpers for the database scripts: starting/loading Umbra, `--db`/`--data`, reading results via COPY (not run directly) | — |
 
 ## Quick start
 
@@ -38,7 +40,7 @@ Docker must be running and `.venv` must exist (`./setup.sh`). Commands are writt
 |---|---|---|
 | `--scale` | `1` | Uses `test/umbra/tpchSf<N>.csv` and loads TPC-H scale N into Umbra |
 | `--input` | — | Another plan file instead. For the database steps its name must contain `Sf<N>`, so the scale is known |
-| `--steps` | `analysis,catalog,plots` | Which steps to run, from `analysis`, `catalog`, `validate`, `extract`, `plots`. They always run in that order |
+| `--steps` | `analysis,catalog,plots` | Which steps to run, from `analysis`, `catalog`, `validate`, `indices`, `extract`, `plots`. They always run in that order |
 | `--seed`, `--all-joins` | `42`, off | Passed on to the plots step (see step 5) |
 
 The pipeline stops at the first step that fails. Each database step starts and loads its own Umbra instance, so running both `validate` and `plots` loads the database twice.
@@ -58,10 +60,12 @@ Every output goes to `analysis/results/` and ends with the **input tag**, which 
 | `join_keys_tpchSf1.csv` | `join_key_catalog.py` | The join key catalog |
 | `partition_plots_tpchSf1.pdf` | `extract_join_key_values.py --partition-plots` | Partition-quality plots |
 | `partition_stats_tpchSf1.csv` | `extract_join_key_values.py --partition-plots` | The numbers behind those plots |
+| `join_indices_tpchSf1/` | `join_indices.py` | One `<query>_<join>.npz` per join with the matched index sets |
+| `join_indices_tpchSf1.csv` | `join_indices.py` | One summary row per join |
 
 The database scripts read the scale factor back from the catalog's name (`join_keys_tpchSf10.csv` → scale 10). They stop with an error if an explicit `--scale` doesn't match, so a catalog can't accidentally be run against a database of the wrong size.
 
-Every script also works on its own (steps 2–5 below). Each takes `--scale N` (default 1) and derives its input and output names from it. Paths you pass yourself (`--input`, `--output`, `--catalog`, …) are relative to your current directory. TPC-H data and the Umbra database go to `data/` and `db/` at the repository root.
+Every script also works on its own (steps 2–6 below). Each takes `--scale N` (default 1) and derives its input and output names from it. Paths you pass yourself (`--input`, `--output`, `--catalog`, …) are relative to your current directory. TPC-H data and the Umbra database go to `data/` and `db/` at the repository root.
 
 ## Step 1: capturing plans
 
@@ -213,6 +217,52 @@ All functions are vectorized with numpy. At startup, Mult and MultAdd are checke
 
 How to read it: max/avg close to `ideal` is as good as random. Far above `ideal` (or many empty partitions) means the function is skewed for that key. When a key set has few *distinct* values (e.g. 25 nation keys, shown as `distinct` in the page title), no function can fill more partitions than that, so differences between functions there are mostly luck.
 
+## Step 6: join result indices (`join_indices.py`, pipeline step `indices`)
+
+```
+.venv/bin/python analysis/join_indices.py --scale 1 [--input FILE] [--all-joins] [--out-dir DIR] [--db DIR] [--data DIR]
+```
+
+For every join, this finds which tuples of the build side and which tuples of the probe side end up in the join's **final result**. A tuple is matched if it meets the whole join condition with at least one tuple on the other side: equal keys, plus any extra condition such as Q21's `l_suppkey <> l_suppkey` or Q7's nation-pair check. The script reads the plan file directly (no catalog needed) and runs its queries on a live Umbra. Only hash joins are included unless `--all-joins` is given.
+
+**What an index is.** Each side's tuples are rendered to SQL exactly as for the key catalog, then numbered 0…n−1 in a fixed order:
+
+```sql
+row_number() OVER (ORDER BY <key columns>, <other columns the join condition uses>) - 1
+```
+
+Tuples that are equal in all of those columns can come out in any order among themselves. That doesn't matter, because they're indistinguishable to the join: either all of them match or none of them do. Each file stores this ordered side query (`build_sql`/`probe_sql`); run it to get the tuple list that the indices point into, including the keys in the same order.
+
+**What's stored per join type:**
+
+| Join type | `build_idx` / `probe_idx` |
+|---|---|
+| inner | Each side's tuples that have at least one partner |
+| semi | The same; the kept side's set is the join's result |
+| anti | The kept side's tuples **without** a partner (the join's result); the other side's array is empty |
+
+**`join_indices_<tag>/<query>_<join>.npz`** (e.g. `8_J6.npz`; load with `numpy.load`):
+
+| Field | Contents |
+|---|---|
+| `build_idx`, `probe_idx` | Sorted index sets, each index once (`uint32`) |
+| `build_size`, `probe_size` | Number of tuples on each side |
+| `join_type`, `physical`, `kept_side` | e.g. `leftsemi`, `hashjoin`, `probe` (`kept_side` is empty for inner joins) |
+| `key_columns` | e.g. `['l_orderkey=o_orderkey']` |
+| `build_sql`, `probe_sql` | The ordered side queries the indices refer to |
+
+```python
+import numpy as np
+f = np.load("analysis/results/join_indices_tpchSf1/8_J6.npz")
+f["build_idx"], f["build_size"], str(f["build_sql"])
+```
+
+**`join_indices_<tag>.csv`** has one row per join: Query, Join, Type, Physical, KeptSide, BuildSize, ProbeSize, BuildMatched, ProbeMatched, ResultRows, PlanResultRows, Status.
+- `ResultRows` is the number of rows the join produces according to these queries. For semi/anti joins that's the kept side's set size.
+- `PlanResultRows` is Umbra's `exact_cardinality` for the join.
+- `Status` is `ok` when they agree. Joins that can't be reproduced are listed as `skipped` with the reason.
+- `result differs from plan` with a *smaller* ResultRows is expected for a join that sits below another join which pushed a Bloom filter into one of its scans (Q7 J8, Q20 J8 at scale 1). Umbra's Bloom filter lets some non-matching tuples through, and the higher join removes them later. So Umbra's own count for the lower join includes them, while these queries apply that filter exactly.
+
 ## `analysis.py` (pipeline step `analysis`)
 
 ```
@@ -229,6 +279,8 @@ How to read it: max/avg close to `ideal` is as good as random. Far above `ideal`
 The long per-query report now goes to the `--report` file instead of the terminal. The terminal only shows which files were read and written.
 
 ## Known limitations
+
+- **Umbra wrong-result bug (worked around):** in Q20's grouped subquery, Umbra returned 0 for `min(l_partkey)` although `l_partkey` is a grouping column. The catalog now maps Umbra's `any()` of a grouping column straight to the key column. That avoids the bug, so Q20 J2/J4's build keys are correct.
 
 - **Q17 J2 (build)** is not extractable. Its key is produced by a `GroupJoin`, a fused join-plus-grouping operator, which isn't translated.
 - The build/probe choice is a heuristic (smaller input = build), not read from Umbra.

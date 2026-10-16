@@ -26,9 +26,7 @@ with --catalog, the scale is read from the catalog's file name.
 """
 import argparse
 import csv
-import decimal
 import hashlib
-import io
 import os
 import sys
 import time
@@ -37,18 +35,9 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 
-# This script lives in analysis/; the benchmark/DBMS packages are at the
-# repository root, and default paths are resolved from there.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from naming import REPO_ROOT, RESULTS_DIR, output_path, resolve_catalog  # noqa: E402
-
-sys.path.insert(0, REPO_ROOT)
-
-from benchmarks.benchmark import benchmarks  # noqa: E402
-from dbms.dbms import database_systems  # noqa: E402
-
-DEFAULT_DB_DIR = os.path.join(REPO_ROOT, "db")
-DEFAULT_DATA_DIR = os.path.join(REPO_ROOT, "data")
+from common import add_database_arguments, fetch_rows, stream_and_discard, umbra_session  # noqa: E402
+from naming import RESULTS_DIR, output_path, resolve_catalog  # noqa: E402
 
 
 def load_key_groups(catalog_path):
@@ -91,33 +80,6 @@ def load_key_groups(catalog_path):
     return info_by_sql, incomplete_by_sql, sources
 
 
-class _NullSink:
-    """A file-like object that discards everything written to it, only
-    counting result rows (Umbra's text-format COPY output is newline-
-    delimited, one line per row)."""
-
-    def __init__(self):
-        self.rows = 0
-
-    def write(self, data):
-        self.rows += data.count(b"\n")
-
-
-def stream_and_discard(cursor, select_query):
-    """
-    Count `select_query`'s rows without ever holding the result set in
-    memory, by wrapping it in COPY ... TO STDOUT. psycopg2 streams COPY
-    output to the sink incrementally as it arrives from the server, so
-    rows are discarded as they're counted rather than buffered.
-
-    (A named/server-side cursor would be the more obvious approach, but
-    Umbra does not implement DECLARE yet; COPY is supported instead.)
-    """
-    sink = _NullSink()
-    cursor.copy_expert(f"COPY ({select_query}) TO STDOUT", sink)
-    return sink.rows
-
-
 # ============================================================
 # Partition quality analysis (--partition-plots)
 # ============================================================
@@ -153,16 +115,6 @@ def key_set_order(key):
     return int(query.split(".")[0]), int(join.lstrip("J")), side != "build"
 
 
-class _CollectSink:
-    """Like _NullSink, but keeps the COPY output (tab-separated text)."""
-
-    def __init__(self):
-        self.buffer = io.BytesIO()
-
-    def write(self, data):
-        self.buffer.write(data)
-
-
 def column_to_uint64(values):
     """Convert one text column of keys to uint64. Decimals (e.g. a
     ps_supplycost key) become their unscaled integer, 12.34 -> 1234, which
@@ -182,13 +134,10 @@ def column_to_uint64(values):
 def fetch_keys(cursor, select_query, columns):
     """Run a KeySQL and return (keys as one uint64 array, notes). Composite
     keys are packed as (k0 << 32) | k1."""
-    sink = _CollectSink()
-    cursor.copy_expert(f"COPY ({select_query}) TO STDOUT", sink)
-    data = sink.buffer.getvalue()
-    if not data:
+    frame = fetch_rows(cursor, select_query)
+    if frame.empty:
         return np.zeros(0, dtype=np.uint64), []
 
-    frame = pd.read_csv(io.BytesIO(data), sep="\t", header=None, dtype=str, keep_default_na=False)
     parts, notes = [], []
     for index, name in enumerate(columns):
         part, note = column_to_uint64(frame[index])
@@ -531,8 +480,7 @@ def main():
                               "(default: analysis/results/join_keys_tpchSf<scale>.csv)")
     parser.add_argument("--scale", type=str, default=None,
                          help="TPC-H scale factor to load (default: read from the catalog name, else 1)")
-    parser.add_argument("--db", dest="db_dir", default=DEFAULT_DB_DIR, help="database directory (default: <repo>/db)")
-    parser.add_argument("--data", dest="data_dir", default=DEFAULT_DATA_DIR, help="data directory (default: <repo>/data)")
+    add_database_arguments(parser)
     parser.add_argument("--partition-plots", action="store_true",
                          help="instead of discarding the keys, test how evenly each partition function spreads them "
                               "and write a PDF (one page per query/join/side) plus a statistics CSV")
@@ -551,37 +499,18 @@ def main():
     args.catalog, args.scale, args.tag = resolve_catalog(args.catalog, args.scale)
     print(f"Catalog: {args.catalog} (scale {args.scale})")
     args.plot_dir = os.path.abspath(args.plot_dir)
-    db_dir = os.path.abspath(args.db_dir)
-    data_dir = os.path.abspath(args.data_dir)
-    os.chdir(REPO_ROOT)
 
     info_by_sql, incomplete_by_sql, sources_by_sql = load_key_groups(args.catalog)
     if not info_by_sql:
         print(f"No traceable keys found in {args.catalog}; run analysis/join_key_catalog.py first.")
         return
 
-    os.makedirs(db_dir, exist_ok=True)
-    os.makedirs(data_dir, exist_ok=True)
+    def announce_queries():
+        if not args.partition_plots:
+            print(f"\n{len(info_by_sql)} distinct extraction quer{'y' if len(info_by_sql) == 1 else 'ies'} to run "
+                  f"(rows are counted and discarded, nothing is written to disk):\n")
 
-    benchmark_map = benchmarks()
-    benchmark = benchmark_map["tpch"].instantiate(data_dir, {"scale": decimal.Decimal(args.scale)})
-
-    dbms_descriptions = database_systems()
-    params = {"version": "latest"}
-    settings = {"usedirectio": True}
-
-    print(f"Preparing TPC-H scale {args.scale} data...")
-    benchmark.dbgen()
-
-    if not args.partition_plots:
-        print(f"\n{len(info_by_sql)} distinct extraction quer{'y' if len(info_by_sql) == 1 else 'ies'} to run "
-              f"(rows are counted and discarded, nothing is written to disk):\n")
-
-    with dbms_descriptions["umbra"].instantiate(benchmark, db_dir, data_dir, params, settings) as dbms:
-        print("Loading database into Umbra...")
-        dbms.load_database()
-        print("Connected.\n")
-
+    with umbra_session(args.scale, args.db_dir, args.data_dir, before_load=announce_queries) as dbms:
         if args.partition_plots:
             run_partition_analysis(dbms.cursor, args)
             return

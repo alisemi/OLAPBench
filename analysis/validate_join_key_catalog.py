@@ -22,7 +22,6 @@ analysis/results/join_keys_tpchSf<scale>.csv (see naming.py).
 """
 import argparse
 import csv
-import decimal
 import os
 import sys
 from collections import Counter
@@ -30,13 +29,8 @@ from collections import Counter
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from naming import REPO_ROOT, plans_for_scale, resolve_catalog  # noqa: E402
-
-sys.path.insert(0, REPO_ROOT)
-
-from benchmarks.benchmark import benchmarks  # noqa: E402
-from dbms.dbms import database_systems  # noqa: E402
-from extract_join_key_values import DEFAULT_DATA_DIR, DEFAULT_DB_DIR, stream_and_discard  # noqa: E402
+from common import add_database_arguments, stream_and_discard, umbra_session  # noqa: E402
+from naming import plans_for_scale, resolve_catalog  # noqa: E402
 from join_key_catalog import collect_joins, determine_build_probe, get_cardinality, parse_json  # noqa: E402
 
 
@@ -76,8 +70,7 @@ def main():
                         help="join key catalog CSV (default: analysis/results/join_keys_tpchSf<scale>.csv)")
     parser.add_argument("--scale", type=str, default=None,
                         help="TPC-H scale factor (default: read from the catalog name, else 1)")
-    parser.add_argument("--db", dest="db_dir", default=DEFAULT_DB_DIR, help="database directory (default: <repo>/db)")
-    parser.add_argument("--data", dest="data_dir", default=DEFAULT_DATA_DIR, help="data directory (default: <repo>/data)")
+    add_database_arguments(parser)
     args = parser.parse_args()
     args.catalog, args.scale, _ = resolve_catalog(args.catalog, args.scale)
     args.plans = os.path.abspath(args.plans) if args.plans else plans_for_scale(args.scale)
@@ -87,19 +80,8 @@ def main():
     with open(args.catalog, newline="") as catalog_file:
         rows = [row for row in csv.DictReader(catalog_file) if row.get("Traceable") == "True"]
 
-    data_dir = os.path.abspath(args.data_dir)
-    db_dir = os.path.abspath(args.db_dir)
-    os.chdir(REPO_ROOT)  # the benchmark/DBMS code expects the repository root
-    os.makedirs(db_dir, exist_ok=True)
-    os.makedirs(data_dir, exist_ok=True)
-    benchmark = benchmarks()["tpch"].instantiate(data_dir, {"scale": decimal.Decimal(args.scale)})
-    benchmark.dbgen()
-
     counts, summary = {}, Counter()
-    with database_systems()["umbra"].instantiate(
-        benchmark, db_dir, data_dir, {"version": "latest"}, {"usedirectio": True}
-    ) as dbms:
-        dbms.load_database()
+    with umbra_session(args.scale, args.db_dir, args.data_dir) as dbms:
         for row in rows:
             sql = row["ExtractionSQL"]
             if sql not in counts:

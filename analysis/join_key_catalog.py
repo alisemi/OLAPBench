@@ -307,13 +307,22 @@ def expr_to_sql(expr, columns):
 
     if kind == "in":
         operands = expr.get("input", [])
-        if len(operands) != 1:
-            raise UnmodeledExpression("in without exactly 1 input operand")
-        target = expr_to_sql(operands[0], columns)
+        if not operands:
+            raise UnmodeledExpression("in without an input operand")
+        targets = [expr_to_sql(operand, columns) for operand in operands]
         formatted_values = [format_value_info(value) for value in expr.get("values", [])]
-        if not formatted_values:
-            raise UnmodeledExpression("in with no values")
-        return f"({target} IN ({', '.join(formatted_values)}))"
+        if not formatted_values or len(formatted_values) % len(targets):
+            raise UnmodeledExpression("in with a value list that doesn't fit its inputs")
+        if len(targets) == 1:
+            return f"({targets[0]} IN ({', '.join(formatted_values)}))"
+        # Row-valued IN, e.g. (n1.n_name, n2.n_name) IN (('FRANCE', 'GERMANY'), ...):
+        # "values" is the flattened list of tuples. Spelled out as OR of ANDs.
+        width = len(targets)
+        alternatives = [
+            "(" + " AND ".join(f"{target} = {value}" for target, value in zip(targets, formatted_values[i:i + width])) + ")"
+            for i in range(0, len(formatted_values), width)
+        ]
+        return "(" + " OR ".join(alternatives) + ")"
 
     if kind == "between":
         operands = expr.get("input", [])
@@ -697,6 +706,7 @@ def render_group_by(node, operators, scope, expanding):
         return expr_to_sql(values[index], child.columns)
 
     select_items, group_exprs, columns, origins = [], [], {}, {}
+    key_column_by_expression = {}
 
     for i, key in enumerate(system.get("key", [])):
         try:
@@ -706,6 +716,7 @@ def render_group_by(node, operators, scope, expanding):
         select_items.append(f"{expression} AS k{i}")
         group_exprs.append(expression)
         columns[key["iu"]] = f"{alias}.k{i}"
+        key_column_by_expression.setdefault(expression, (f"{alias}.k{i}", key["iu"]))
         source = values[key["arg"]]
         if source.get("expression") == "iuref" and source.get("iu") in child.origins:
             origins[key["iu"]] = child.origins[source["iu"]]
@@ -716,9 +727,19 @@ def render_group_by(node, operators, scope, expanding):
             if op == "countstar":
                 expression = "count(*)"
             elif op == "any":
-                # Umbra's "any" carries a value that's constant per group
+                argument = value_sql(aggregate.get("arg"))
+                if argument in key_column_by_expression:
+                    # any() of a grouping column is just that group's key. Use
+                    # the key column directly: exact, and it sidesteps an Umbra
+                    # bug where min() of a grouping column returned 0 (Q20).
+                    key_column, key_iu = key_column_by_expression[argument]
+                    columns[aggregate["iu"]] = key_column
+                    if key_iu in origins:
+                        origins[aggregate["iu"]] = origins[key_iu]
+                    continue
+                # Otherwise "any" carries a value that's constant per group
                 # (functionally dependent on the key), so min() picks the same one.
-                expression = f"min({value_sql(aggregate.get('arg'))})"
+                expression = f"min({argument})"
             elif op in AGGREGATE_FUNCTIONS:
                 expression = f"{op}({value_sql(aggregate.get('arg'))})"
             else:

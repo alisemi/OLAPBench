@@ -6,6 +6,7 @@ Run the whole join analysis for one captured-plan file, step by step:
   catalog    join_key_catalog.py       join key catalog CSV
   validate   validate_join_key_catalog.py
                                        row counts vs. the plan (live Umbra)
+  indices    join_indices.py           matched tuple indices per join (live Umbra)
   extract    extract_join_key_values.py
                                        run the key queries, discard values (live Umbra)
   plots      extract_join_key_values.py --partition-plots
@@ -14,7 +15,7 @@ Run the whole join analysis for one captured-plan file, step by step:
 All outputs go to analysis/results/, named after the input file (see
 naming.py), e.g. for --scale 1: join_statistics_tpchSf1.csv,
 plan_report_tpchSf1.txt, join_keys_tpchSf1.csv, partition_plots_tpchSf1.pdf,
-partition_stats_tpchSf1.csv.
+partition_stats_tpchSf1.csv, join_indices_tpchSf1/ + join_indices_tpchSf1.csv.
 
     .venv/bin/python analysis/run_pipeline.py --scale 1
     .venv/bin/python analysis/run_pipeline.py --scale 10 --steps analysis,catalog
@@ -28,7 +29,7 @@ import time
 from naming import input_tag, output_path, resolve_input, scale_from_tag
 
 ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
-STEPS = ("analysis", "catalog", "validate", "extract", "plots")
+STEPS = ("analysis", "catalog", "validate", "indices", "extract", "plots")
 DEFAULT_STEPS = "analysis,catalog,plots"
 
 
@@ -44,7 +45,7 @@ def main():
                              f"(default: {DEFAULT_STEPS})")
     parser.add_argument("--seed", type=int, default=42, help="random seed for the partition functions (default: 42)")
     parser.add_argument("--all-joins", action="store_true",
-                        help="plots step: also include joins that aren't hash joins")
+                        help="plots/indices steps: also include joins that aren't hash joins")
     args = parser.parse_args()
 
     steps = [step.strip() for step in args.steps.split(",") if step.strip()]
@@ -57,7 +58,7 @@ def main():
     scale = args.scale or scale_from_tag(tag)
     if not os.path.isfile(plans):
         parser.error(f"plan file not found: {plans}")
-    if scale is None and any(step in ("validate", "extract", "plots") for step in steps):
+    if scale is None and any(step in ("validate", "indices", "extract", "plots") for step in steps):
         parser.error(f"can't tell the scale factor from {os.path.basename(plans)}; pass --scale")
 
     catalog = output_path("join_keys", tag)
@@ -66,6 +67,8 @@ def main():
         "analysis": ["analysis.py", "--input", plans],
         "catalog": ["join_key_catalog.py", "--input", plans],
         "validate": ["validate_join_key_catalog.py", "--plans", plans, *db_args],
+        "indices": ["join_indices.py", "--input", plans, *(["--scale", scale] if scale else []),
+                    *(["--all-joins"] if args.all_joins else [])],
         "extract": ["extract_join_key_values.py", *db_args],
         "plots": ["extract_join_key_values.py", *db_args, "--partition-plots", "--seed", str(args.seed),
                   *(["--all-joins"] if args.all_joins else [])],
@@ -84,7 +87,8 @@ def main():
         print(f"=== {step} done in {time.time() - start:.0f}s", flush=True)
 
     print("\nOutputs in analysis/results/:")
-    for kind in ("join_statistics", "plan_report", "join_keys", "partition_plots", "partition_stats"):
+    for kind in ("join_statistics", "plan_report", "join_keys", "partition_plots", "partition_stats",
+                 "join_indices", "join_indices_summary"):
         path = output_path(kind, tag)
         if os.path.exists(path):
             print(f"  {os.path.basename(path)}")
