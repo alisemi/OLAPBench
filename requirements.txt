@@ -12,10 +12,11 @@ python-dotenv
 pandas
 scipy
 simplejson
+matplotlib
 
 
 # Umbra & Postgres
-psycopg2
+psycopg2-binary
 
 # ClickHouse
 clickhouse-connect
