@@ -9,3 +9,6 @@ bin
 
 **/*_sqlstorm_*
 test/**/*.csv
+
+analysis/results/*
+analysis/partition_plots/*
