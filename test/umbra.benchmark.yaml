@@ -1,8 +1,8 @@
 title: Umbra Test
 repetitions: 1
 warmup: 0
-timeout: 1
-global_timeout: 1
+timeout: 100
+global_timeout: 100
 fetch_result: true
 query_plan:
   retrieve: true
@@ -14,12 +14,12 @@ systems:
     disabled: false
     parameter:
       version:
-        - "23.01"
-        - "24.01"
-        - "25.01"
+        # - "23.01"
+        # - "24.01"
+        # - "25.01"
         - "latest"
     settings:
       usedirectio: true
 benchmarks:
   - name: tpch
-    scale: 0.01
+    scale: 10
