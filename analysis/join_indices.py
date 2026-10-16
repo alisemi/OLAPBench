@@ -147,13 +147,16 @@ class JoinSpec:
     def matched_sql(self, side, matched=True):
         own, other = ("b", "p") if side == "build" else ("p", "b")
         exists = "EXISTS" if matched else "NOT EXISTS"
+        # No ORDER BY: at scale 10 Umbra fails with "unable to allocate memory"
+        # when sorting this result (Q9), so the indices are sorted in NumPy.
         return (f"{self.with_clause()} SELECT {own}.idx FROM {own} "
-                f"WHERE {exists} (SELECT 1 FROM {other} WHERE {self.condition_sql}) ORDER BY {own}.idx")
+                f"WHERE {exists} (SELECT 1 FROM {other} WHERE {self.condition_sql})")
 
 
 def fetch_indices(cursor, sql):
+    """Run a matched-set query; returns its indices sorted ascending."""
     frame = fetch_rows(cursor, sql, dtype=np.int64)
-    return frame[0].to_numpy() if not frame.empty else np.zeros(0, dtype=np.int64)
+    return np.sort(frame[0].to_numpy()) if not frame.empty else np.zeros(0, dtype=np.int64)
 
 
 def index_dtype(size):
