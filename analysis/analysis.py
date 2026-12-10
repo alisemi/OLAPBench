@@ -515,6 +515,11 @@ def analyze_join(join_node, iu_metadata):
     return {
         "operator_id": join_id,
 
+        # Umbra's logical join type (inner, leftsemi, leftanti,
+        # rightanti, ...) and physical method (hash, index, singleton).
+        "join_type": attrs.get("type"),
+        "method": attrs.get("method"),
+
         "condition": condition,
 
         "hash_keys": hash_keys,
@@ -551,6 +556,7 @@ def print_join_analysis(result):
     print()
     print("=" * 100)
     print(f"JOIN {result.get('operator_id')}")
+    print(f"type={result.get('join_type')}, method={result.get('method')}")
     print("=" * 100)
 
     # ========================================================
@@ -2557,6 +2563,19 @@ def debug_join_conditions(node):
         debug_join_conditions(child)
 
 
+def data_column_sizes(side):
+    """
+    Per-column byte sizes of one join input's data (payload) columns,
+    as a JSON array in column order, e.g. "[4, 16, 8]".
+
+    An empty payload gives "[]"; a column of unknown size gives null.
+    """
+
+    columns = side.get("data_columns") or []
+
+    return json.dumps([column.get("size") for column in columns])
+
+
 def join_result_to_csv_row(result, query_name):
     """
     Convert one analyze_join() result into a flat CSV row.
@@ -2580,6 +2599,10 @@ def join_result_to_csv_row(result, query_name):
 
         "Join": f"J{result.get('operator_id')}",
 
+        "Join Type": result.get("join_type"),
+
+        "Method": result.get("method"),
+
         "Build (R) No. of Tuples":
             build_cardinality.get("exact"),
 
@@ -2587,7 +2610,7 @@ def join_result_to_csv_row(result, query_name):
             build.get("key_size"),
 
         "Build (R) Data Size":
-            build.get("data_size"),
+            data_column_sizes(build),
 
         "Probe (S) No. of Tuples":
             probe_cardinality.get("exact"),
@@ -2596,7 +2619,7 @@ def join_result_to_csv_row(result, query_name):
             probe.get("key_size"),
 
         "Probe (S) Data Size":
-            probe.get("data_size"),
+            data_column_sizes(probe),
 
         "Join No. of Tuples":
             output_cardinality.get("exact"),
@@ -2615,6 +2638,8 @@ def write_join_results_to_csv(rows, filename):
     columns = [
         "Query",
         "Join",
+        "Join Type",
+        "Method",
         "Build (R) No. of Tuples",
         "Build (R) Key Size",
         "Build (R) Data Size",

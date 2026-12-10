@@ -55,7 +55,7 @@ Every output goes to `analysis/results/` and ends with the **input tag**, which 
 
 | File | Made by | Contents |
 |---|---|---|
-| `join_statistics_tpchSf1.csv` | `analysis.py` | Per join: tuples, key size and data size of build and probe input, output tuples |
+| `join_statistics_tpchSf1.csv` | `analysis.py` | Per join: Umbra join type (`inner`, `leftsemi`, `leftanti`, `rightanti`, ...) and method (`hash`, `index`, `singleton`), tuples, key size and data column sizes (a JSON array of per-column bytes) of build and probe input, output tuples |
 | `plan_report_tpchSf1.txt` | `analysis.py` | Full report of every query's plan, pipelines and joins (what `analysis.py` used to print) |
 | `join_keys_tpchSf1.csv` | `join_key_catalog.py` | The join key catalog |
 | `partition_plots_tpchSf1.pdf` | `extract_join_key_values.py --partition-plots` | Partition-quality plots |
@@ -273,7 +273,7 @@ f["build_idx"], f["build_size"], str(f["build_sql"])
 |---|---|---|
 | `--scale` | `1` | Reads `test/umbra/tpchSf<N>.csv` |
 | `--input` | — | Another captured plan CSV; overrides `--scale` |
-| `--output` | `analysis/results/join_statistics_<tag>.csv` | Join statistics: one row per join with the build/probe tuple counts, key and data sizes, and the output tuple count |
+| `--output` | `analysis/results/join_statistics_<tag>.csv` | Join statistics: one row per join with Umbra's join type and method, the build/probe tuple counts, key and data sizes, and the output tuple count |
 | `--report` | `analysis/results/plan_report_<tag>.txt` | Full text report for every query: SQL, plan tree, pipelines, materializations and join details |
 
 The long per-query report now goes to the `--report` file instead of the terminal. The terminal only shows which files were read and written.
